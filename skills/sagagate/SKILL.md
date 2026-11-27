@@ -7,6 +7,14 @@ description: Use SagaGate to wrap multi-step AI agent tool calls in an atomic Sa
 
 Use this skill whenever you are executing multi-step, mutating workflows through an MCP server wrapped by `sagagate proxy` (or when the user asks for dry-run, staging, or rollback protection).
 
+## Running the CLI (Zero-Install via `uvx`)
+
+If `sagagate` is not installed globally in `PATH`, run it directly without installation using `uvx`:
+
+```bash
+uvx --from git+https://github.com/ravizikrillah/sagagate.git sagagate <command>
+```
+
 ## Core Rules
 
 1. **Expect Staged Receipts for Irreversible Tools**
@@ -23,12 +31,15 @@ Use this skill whenever you are executing multi-step, mutating workflows through
      ```bash
      sagagate status <tx_id>
      ```
+     (or `uvx --from git+https://github.com/ravizikrillah/sagagate.git sagagate status <tx_id>`).
    - Summarize the `summary`, `steps` (including `has_before_image` and `inverse_tool`), and `outbox` items clearly for the user.
    - **Never** run `sagagate commit <tx_id>` on your own unless the user explicitly instructs you to commit. Ask the user whether they want to **Commit** (flush Outbox) or **Rollback** (undo `N..1`).
 
 ## Quick Command Reference
 
 - Inspect transaction impact: `sagagate status <tx_id>`
+- Interactive review: `sagagate review <tx_id> -- <upstream_mcp_command>`
 - List all transactions: `sagagate list`
+- Expire stale transactions: `sagagate gc --max-age-seconds 86400`
 - Commit (flush Outbox): `sagagate commit <tx_id> -- <upstream_mcp_command>`
 - Rollback (undo `N..1` and cancel Outbox): `sagagate rollback <tx_id> -- <upstream_mcp_command>`

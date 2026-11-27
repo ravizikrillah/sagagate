@@ -1,11 +1,10 @@
 {
   "mcpServers": {
     "demo-enterprise-sagagate": {
-      "command": "uv",
+      "command": "uvx",
       "args": [
-        "--directory",
-        "/path/to/sagagate",
-        "run",
+        "--from",
+        "git+https://github.com/ravizikrillah/sagagate.git",
         "sagagate",
         "proxy",
         "--tx",

@@ -43,17 +43,22 @@ Every tool in `sagagate.yaml` maps to one of four modes:
 
 ## Installation
 
-Requires Python 3.11+ and `uv` (or `pip`).
+Requires Python 3.11+ and `uv`.
+
+### Zero-Install with `uvx` (Recommended)
+
+Run `sagagate` directly from GitHub without cloning or installing globally:
+
+```bash
+uvx --from git+https://github.com/ravizikrillah/sagagate.git sagagate --help
+```
+
+### Local Clone (Development & Tests)
 
 ```bash
 git clone https://github.com/ravizikrillah/sagagate.git
 cd sagagate
 uv sync --extra dev
-```
-
-Run the end-to-end test suite:
-
-```bash
 uv run pytest -v
 ```
 
@@ -61,17 +66,16 @@ uv run pytest -v
 
 ### 1. Wrap an MCP Server in Your Client Config
 
-Copy [`examples/mcp_config.json`](examples/mcp_config.json) into your MCP client configuration (updating `/path/to/sagagate` to your local clone):
+Copy [`examples/mcp_config.json`](examples/mcp_config.json) into your MCP client configuration (runs with zero local installation via `uvx`):
 
 ```json
 {
   "mcpServers": {
     "demo-enterprise-sagagate": {
-      "command": "uv",
+      "command": "uvx",
       "args": [
-        "--directory",
-        "/path/to/sagagate",
-        "run",
+        "--from",
+        "git+https://github.com/ravizikrillah/sagagate.git",
         "sagagate",
         "proxy",
         "--tx",
