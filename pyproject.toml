@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sagagate"
-version = "0.1.0"
+version = "0.2.0"
 description = "Transactional Dry-Run, Shadow Ledger & Compensating Rollback Proxy for AI Agent MCP Tool Calls"
 readme = "README.md"
 requires-python = ">=3.11"

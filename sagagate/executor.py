@@ -6,6 +6,9 @@ import base64
 import json
 import subprocess
 import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +110,85 @@ class UpstreamMCPClient:
         self.close()
 
 
+class UpstreamHTTPClient:
+    """Minimal synchronous MCP Streamable HTTP JSON-RPC 2.0 client."""
+
+    def __init__(self, endpoint_url: str, timeout: float = 15.0) -> None:
+        self.endpoint_url = endpoint_url
+        self.timeout = timeout
+        self._next_id = 1
+        self.session_id: str | None = None
+
+    def _post(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        data = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+        req = urllib.request.Request(
+            self.endpoint_url, data=data, headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                sid = resp.headers.get("Mcp-Session-Id")
+                if sid:
+                    self.session_id = sid
+                raw = resp.read().decode("utf-8").strip()
+                if not raw:
+                    return None
+                return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise UpstreamMCPError(f"HTTP {exc.code}: {body}") from exc
+        except urllib.error.URLError as exc:
+            raise UpstreamMCPError(f"HTTP connection error: {exc.reason}") from exc
+
+    def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        req_id = self._next_id
+        self._next_id += 1
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        msg = self._post(payload)
+        if msg is None:
+            return {}
+        if "error" in msg and msg["error"] is not None:
+            raise UpstreamMCPError(json.dumps(msg["error"]))
+        return msg.get("result", {})
+
+    def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        self._post(payload)
+
+    def initialize(self) -> dict[str, Any]:
+        res = self.request(
+            "initialize",
+            {
+                "protocolVersion": "2026-07-28",
+                "capabilities": {},
+                "clientInfo": {"name": "sagagate", "version": "0.2.0"},
+            },
+        )
+        self.notify("notifications/initialized")
+        return res
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self.request("tools/call", {"name": name, "arguments": arguments})
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self) -> "UpstreamHTTPClient":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+
 def capture_fs_snapshot(file_path: str | Path) -> dict[str, Any]:
     path = Path(file_path)
     if not path.exists():
@@ -155,10 +237,31 @@ class SagaExecutor:
     def __init__(self, ledger: ShadowLedger) -> None:
         self.ledger = ledger
 
-    def commit(self, tx_id: str, upstream_cmd: list[str]) -> dict[str, Any]:
+    def _open_client(
+        self,
+        upstream_cmd: list[str] | None = None,
+        upstream_url: str | None = None,
+    ) -> UpstreamMCPClient | UpstreamHTTPClient:
+        if upstream_url:
+            return UpstreamHTTPClient(upstream_url)
+        if upstream_cmd:
+            return UpstreamMCPClient(upstream_cmd)
+        raise ValueError("Either upstream_cmd or upstream_url is required")
+
+    def commit(
+        self,
+        tx_id: str,
+        upstream_cmd: list[str] | None = None,
+        upstream_url: str | None = None,
+    ) -> dict[str, Any]:
         tx = self.ledger.get_transaction(tx_id)
         if tx is None:
             raise ValueError(f"Transaction '{tx_id}' not found")
+        if tx.get("expires_at") and tx["status"] == "open":
+            now = datetime.now(timezone.utc).isoformat()
+            if tx["expires_at"] <= now:
+                self.ledger.gc_expired()
+                raise ValueError(f"Transaction '{tx_id}' has expired and was cancelled")
         if tx["status"] != "open":
             raise ValueError(
                 f"Cannot commit transaction '{tx_id}' with status '{tx['status']}'"
@@ -168,7 +271,7 @@ class SagaExecutor:
         flushed: list[dict[str, Any]] = []
 
         if outbox:
-            with UpstreamMCPClient(upstream_cmd) as client:
+            with self._open_client(upstream_cmd, upstream_url) as client:
                 client.initialize()
                 for item in outbox:
                     res = client.call_tool(item.tool_name, item.args)
@@ -189,7 +292,8 @@ class SagaExecutor:
         self,
         tx_id: str,
         upstream_cmd: list[str] | None = None,
-        client: UpstreamMCPClient | None = None,
+        upstream_url: str | None = None,
+        client: Any = None,
         final_status: str = "rolled_back",
     ) -> dict[str, Any]:
         tx = self.ledger.get_transaction(tx_id)
@@ -208,11 +312,7 @@ class SagaExecutor:
         needs_upstream = any(s.inverse_tool for s in steps)
 
         if needs_upstream and client is None:
-            if not upstream_cmd:
-                raise ValueError(
-                    "upstream_cmd is required to run compensating MCP tools"
-                )
-            client = UpstreamMCPClient(upstream_cmd)
+            client = self._open_client(upstream_cmd, upstream_url)
             client.initialize()
             owns_client = True
 

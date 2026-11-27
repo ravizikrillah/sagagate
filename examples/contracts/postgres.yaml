@@ -1,0 +1,33 @@
+default_mode: passthrough
+auto_rollback_on_error: true
+
+tools:
+  query:
+    mode: passthrough
+  describe_table:
+    mode: passthrough
+  list_tables:
+    mode: passthrough
+
+  insert_record:
+    mode: compensatable
+    lock_key: "pg:${args.table}"
+    compensate_tool: delete_record
+    inverse_args:
+      table: "${args.table}"
+      id: "${result.id}"
+
+  update_record:
+    mode: compensatable
+    lock_key: "pg:${args.table}:${args.id}"
+    before_image_tool: query
+    before_image_args:
+      sql: "SELECT * FROM ${args.table} WHERE id = '${args.id}'"
+    compensate_tool: update_record
+    inverse_args:
+      table: "${args.table}"
+      id: "${args.id}"
+      data: "${before}"
+
+  drop_table:
+    mode: irreversible

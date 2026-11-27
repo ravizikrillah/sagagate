@@ -21,6 +21,7 @@ class ToolContract:
     before_image_tool: str | None = None
     before_image_args: dict[str, Any] = field(default_factory=dict)
     fs_path_arg: str | None = None
+    lock_key: str | None = None
     compensate_tool: str | None = None
     inverse_args: dict[str, Any] = field(default_factory=dict)
 
@@ -63,6 +64,7 @@ class ContractRegistry:
                 before_image_tool=cfg.get("before_image_tool"),
                 before_image_args=cfg.get("before_image_args", {}) or {},
                 fs_path_arg=cfg.get("fs_path_arg"),
+                lock_key=cfg.get("lock_key"),
                 compensate_tool=cfg.get("compensate_tool"),
                 inverse_args=cfg.get("inverse_args", {}) or {},
             )

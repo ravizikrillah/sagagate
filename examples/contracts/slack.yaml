@@ -1,0 +1,14 @@
+default_mode: passthrough
+auto_rollback_on_error: true
+
+tools:
+  list_channels:
+    mode: passthrough
+  get_channel_history:
+    mode: passthrough
+
+  post_message:
+    mode: irreversible
+
+  reply_to_thread:
+    mode: irreversible

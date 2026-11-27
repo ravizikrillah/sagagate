@@ -60,6 +60,27 @@ TOOLS = [
         },
     },
     {
+        "name": "db_get_record",
+        "description": "Read a record from the mock database by id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "db_update_record",
+        "description": "Update a record name in the mock database by id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+            },
+            "required": ["id", "name"],
+        },
+    },
+    {
         "name": "infra_apply",
         "description": "Apply infrastructure changes (supports dry_run).",
         "inputSchema": {
@@ -123,6 +144,30 @@ def _handle_call(state_path: Path, name: str, args: dict[str, Any]) -> dict[str,
         return {
             "content": [
                 {"type": "text", "text": json.dumps({"id": rec_id, "deleted": existed})}
+            ]
+        }
+
+    if name == "db_get_record":
+        rec_id = str(args["id"])
+        rec = state["records"].get(rec_id, {})
+        return {
+            "content": [
+                {"type": "text", "text": json.dumps({"id": rec_id, **rec})}
+            ]
+        }
+
+    if name == "db_update_record":
+        rec_id = str(args["id"])
+        if rec_id not in state["records"]:
+            return {
+                "content": [{"type": "text", "text": f"Record {rec_id} not found"}],
+                "isError": True,
+            }
+        state["records"][rec_id]["name"] = args["name"]
+        _save_state(state_path, state)
+        return {
+            "content": [
+                {"type": "text", "text": json.dumps({"id": rec_id, "name": args["name"]})}
             ]
         }
 

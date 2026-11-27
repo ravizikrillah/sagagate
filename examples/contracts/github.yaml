@@ -1,0 +1,30 @@
+default_mode: passthrough
+auto_rollback_on_error: true
+
+tools:
+  get_issue:
+    mode: passthrough
+  list_issues:
+    mode: passthrough
+  get_file_contents:
+    mode: passthrough
+
+  create_issue:
+    mode: compensatable
+    lock_key: "github:issue:${args.repo}:${args.title}"
+    compensate_tool: update_issue
+    inverse_args:
+      owner: "${args.owner}"
+      repo: "${args.repo}"
+      issue_number: "${result.number}"
+      state: "closed"
+
+  create_branch:
+    mode: compensatable
+    lock_key: "github:branch:${args.repo}:${args.branch}"
+
+  push_files:
+    mode: irreversible
+
+  merge_pull_request:
+    mode: irreversible

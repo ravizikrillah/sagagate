@@ -274,3 +274,240 @@ def test_auto_rollback_on_mid_saga_failure(tmp_path: Path) -> None:
 
     bundle = _run_cli(db_path, ["status", "tx-fail-1"])
     assert bundle["transaction"]["status"] == "auto_rolled_back"
+
+
+def test_before_image_tool_restores_previous_record_on_rollback(tmp_path: Path) -> None:
+    db_path = tmp_path / "ledger.db"
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {"records": {"rec-1": {"table": "users", "name": "alice"}}, "alerts": [], "next_id": 2}
+        ),
+        encoding="utf-8",
+    )
+
+    reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "db_update_record", "arguments": {"id": "rec-1", "name": "bob"}},
+        },
+    ]
+    _run_proxy_session(db_path, state_path, "tx-bi-1", reqs)
+    assert json.loads(state_path.read_text(encoding="utf-8"))["records"]["rec-1"]["name"] == "bob"
+
+    _run_cli(
+        db_path,
+        ["rollback", "tx-bi-1", "--", sys.executable, str(DEMO_SERVER), "--state", str(state_path)],
+    )
+    assert json.loads(state_path.read_text(encoding="utf-8"))["records"]["rec-1"]["name"] == "alice"
+
+
+def test_resource_lock_blocks_concurrent_open_tx_and_releases_on_commit(tmp_path: Path) -> None:
+    db_path = tmp_path / "ledger.db"
+    state_path = tmp_path / "state.json"
+    locked_file = tmp_path / "shared.conf"
+    locked_file.write_text("V=1\n", encoding="utf-8")
+
+    # tx-lock-1 acquires fs lock on shared.conf and stays open
+    _run_proxy_session(
+        db_path,
+        state_path,
+        "tx-lock-1",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "fs_write_file", "arguments": {"path": str(locked_file), "content": "V=2\n"}},
+            },
+        ],
+    )
+
+    # tx-lock-2 tries to write the same file while tx-lock-1 is open -> blocked
+    res2 = _run_proxy_session(
+        db_path,
+        state_path,
+        "tx-lock-2",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "fs_write_file", "arguments": {"path": str(locked_file), "content": "V=3\n"}},
+            },
+        ],
+    )
+    assert res2[1]["result"]["isError"] is True
+    err_payload = json.loads(res2[1]["result"]["content"][0]["text"])
+    assert err_payload["error"] == "resource_locked"
+    assert err_payload["held_by_tx"] == "tx-lock-1"
+    assert locked_file.read_text(encoding="utf-8") == "V=2\n"
+
+    # Commit tx-lock-1 -> releases lock, so tx-lock-2 can proceed
+    _run_cli(db_path, ["commit", "tx-lock-1"])
+    res2_retry = _run_proxy_session(
+        db_path,
+        state_path,
+        "tx-lock-2",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "fs_write_file", "arguments": {"path": str(locked_file), "content": "V=3\n"}},
+            },
+        ],
+    )
+    assert res2_retry[1]["result"].get("isError", False) is False
+    assert locked_file.read_text(encoding="utf-8") == "V=3\n"
+
+
+def test_ttl_expiration_and_gc(tmp_path: Path) -> None:
+    from sagagate.ledger import ShadowLedger
+
+    db_path = tmp_path / "ledger.db"
+    state_path = tmp_path / "state.json"
+
+    _run_proxy_session(
+        db_path,
+        state_path,
+        "tx-stale-1",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "send_slack_alert", "arguments": {"message": "stale"}},
+            },
+        ],
+    )
+
+    gc_res = _run_cli(db_path, ["gc", "--max-age-seconds", "0"])
+    assert gc_res["expired_count"] == 1
+    assert gc_res["expired"][0]["cancelled_outbox_count"] == 1
+    assert ShadowLedger(db_path).get_transaction("tx-stale-1")["status"] == "expired"
+
+
+def test_review_command_non_interactive(tmp_path: Path) -> None:
+    db_path = tmp_path / "ledger.db"
+    state_path = tmp_path / "state.json"
+    _run_proxy_session(
+        db_path,
+        state_path,
+        "tx-rev-1",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "send_slack_alert", "arguments": {"message": "reviewed!"}},
+            },
+        ],
+    )
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "sagagate.cli",
+            "--db",
+            str(db_path),
+            "review",
+            "tx-rev-1",
+            "--decision",
+            "commit",
+            "--",
+            sys.executable,
+            str(DEMO_SERVER),
+            "--state",
+            str(state_path),
+        ],
+        cwd=str(ROOT),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert "SagaGate Review: tx-rev-1" in proc.stdout
+    assert json.loads(state_path.read_text(encoding="utf-8"))["alerts"] == ["reviewed!"]
+
+
+def test_streamable_http_proxy_stage_and_commit(tmp_path: Path) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from sagagate.contracts import ContractRegistry
+    from sagagate.executor import SagaExecutor, UpstreamHTTPClient
+    from sagagate.http_proxy import SagaHTTPProxyServer
+    from sagagate.ledger import ShadowLedger
+    from sagagate.router import SagaToolRouter
+
+    sent_alerts: list[str] = []
+
+    class MockUpstreamHTTP(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            msg = json.loads(self.rfile.read(length).decode("utf-8"))
+            req_id = msg.get("id")
+            if req_id is None:
+                self.send_response(202)
+                self.end_headers()
+                return
+            method = msg.get("method")
+            params = msg.get("params") or {}
+            if method == "initialize":
+                res = {"protocolVersion": "2026-07-28", "capabilities": {"tools": {}}}
+            elif method == "tools/call" and params.get("name") == "send_slack_alert":
+                sent_alerts.append(params["arguments"]["message"])
+                res = {"content": [{"type": "text", "text": '{"sent": true}'}]}
+            else:
+                res = {}
+            body = json.dumps({"jsonrpc": "2.0", "id": req_id, "result": res}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    upstream_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockUpstreamHTTP)
+    up_port = upstream_srv.server_address[1]
+    up_thread = threading.Thread(target=upstream_srv.serve_forever, daemon=True)
+    up_thread.start()
+
+    db_path = tmp_path / "http_ledger.db"
+    ledger = ShadowLedger(db_path)
+    registry = ContractRegistry.from_yaml(CONTRACTS)
+    router = SagaToolRouter(tx_id="tx-http-1", registry=registry, ledger=ledger)
+    upstream_url = f"http://127.0.0.1:{up_port}/mcp"
+
+    proxy_srv = SagaHTTPProxyServer(("127.0.0.1", 0), router, upstream_url)
+    proxy_port = proxy_srv.server_address[1]
+    proxy_thread = threading.Thread(target=proxy_srv.serve_forever, daemon=True)
+    proxy_thread.start()
+
+    try:
+        client = UpstreamHTTPClient(f"http://127.0.0.1:{proxy_port}/mcp")
+        client.initialize()
+        staged_res = client.call_tool("send_slack_alert", {"message": "http-staged"})
+        receipt = json.loads(staged_res["content"][0]["text"])
+        assert receipt["status"] == "staged_pending_commit"
+        assert sent_alerts == []
+
+        commit_res = SagaExecutor(ledger).commit("tx-http-1", upstream_url=upstream_url)
+        assert commit_res["flushed_outbox_count"] == 1
+        assert sent_alerts == ["http-staged"]
+    finally:
+        proxy_srv.shutdown()
+        proxy_srv.server_close()
+        upstream_srv.shutdown()
+        upstream_srv.server_close()

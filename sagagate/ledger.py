@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -66,8 +66,15 @@ class ShadowLedger:
                     tx_id TEXT PRIMARY KEY,
                     description TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'open',
+                    expires_at TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS resource_locks (
+                    resource_key TEXT PRIMARY KEY,
+                    tx_id TEXT NOT NULL REFERENCES transactions(tx_id),
+                    acquired_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS ledger_steps (
@@ -98,9 +105,26 @@ class ShadowLedger:
                 );
                 """
             )
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(transactions)").fetchall()
+            }
+            if "expires_at" not in cols:
+                conn.execute("ALTER TABLE transactions ADD COLUMN expires_at TEXT")
 
-    def ensure_transaction(self, tx_id: str, description: str = "") -> dict[str, Any]:
-        now = _utc_now()
+    def ensure_transaction(
+        self,
+        tx_id: str,
+        description: str = "",
+        ttl_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        expires_at = (
+            (now_dt + timedelta(seconds=ttl_seconds)).isoformat()
+            if ttl_seconds is not None and ttl_seconds > 0
+            else None
+        )
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM transactions WHERE tx_id = ?", (tx_id,)
@@ -108,10 +132,10 @@ class ShadowLedger:
             if row is None:
                 conn.execute(
                     """
-                    INSERT INTO transactions (tx_id, description, status, created_at, updated_at)
-                    VALUES (?, ?, 'open', ?, ?)
+                    INSERT INTO transactions (tx_id, description, status, expires_at, created_at, updated_at)
+                    VALUES (?, ?, 'open', ?, ?, ?)
                     """,
-                    (tx_id, description, now, now),
+                    (tx_id, description, expires_at, now, now),
                 )
                 row = conn.execute(
                     "SELECT * FROM transactions WHERE tx_id = ?", (tx_id,)
@@ -293,6 +317,86 @@ class ShadowLedger:
                 "UPDATE transactions SET status = ?, updated_at = ? WHERE tx_id = ?",
                 (status, now, tx_id),
             )
+            if status in {"committed", "rolled_back", "auto_rolled_back", "expired"}:
+                conn.execute("DELETE FROM resource_locks WHERE tx_id = ?", (tx_id,))
+
+    def acquire_lock(self, tx_id: str, resource_key: str) -> tuple[bool, str | None]:
+        """Acquires a lock on resource_key for tx_id. Returns (ok, holder_tx_id)."""
+        now = _utc_now()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT tx_id FROM resource_locks WHERE resource_key = ?",
+                (resource_key,),
+            ).fetchone()
+            if row is not None:
+                holder = row["tx_id"]
+                if holder == tx_id:
+                    return True, tx_id
+                holder_tx = conn.execute(
+                    "SELECT status FROM transactions WHERE tx_id = ?", (holder,)
+                ).fetchone()
+                if holder_tx and holder_tx["status"] == "open":
+                    return False, holder
+                conn.execute(
+                    "DELETE FROM resource_locks WHERE resource_key = ?",
+                    (resource_key,),
+                )
+            conn.execute(
+                "INSERT INTO resource_locks (resource_key, tx_id, acquired_at) VALUES (?, ?, ?)",
+                (resource_key, tx_id, now),
+            )
+            return True, tx_id
+
+    def list_locks(self, tx_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if tx_id:
+                rows = conn.execute(
+                    "SELECT * FROM resource_locks WHERE tx_id = ?", (tx_id,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM resource_locks").fetchall()
+            return [dict(r) for r in rows]
+
+    def gc_expired(self, max_age_seconds: int | None = None) -> list[dict[str, Any]]:
+        """Expires open transactions past expires_at or max_age_seconds, cancelling their outbox."""
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        expired_list: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM transactions WHERE status = 'open'"
+            ).fetchall()
+            for r in rows:
+                should_expire = False
+                reason = ""
+                if r["expires_at"] and r["expires_at"] <= now:
+                    should_expire = True
+                    reason = "ttl_elapsed"
+                elif max_age_seconds is not None:
+                    created_dt = datetime.fromisoformat(r["created_at"])
+                    if (now_dt - created_dt).total_seconds() >= max_age_seconds:
+                        should_expire = True
+                        reason = "max_age_exceeded"
+                if should_expire:
+                    cancelled = conn.execute(
+                        "UPDATE outbox_items SET status = 'cancelled' WHERE tx_id = ? AND status = 'staged'",
+                        (r["tx_id"],),
+                    ).rowcount
+                    conn.execute(
+                        "UPDATE transactions SET status = 'expired', updated_at = ? WHERE tx_id = ?",
+                        (now, r["tx_id"]),
+                    )
+                    conn.execute(
+                        "DELETE FROM resource_locks WHERE tx_id = ?", (r["tx_id"],)
+                    )
+                    expired_list.append(
+                        {
+                            "tx_id": r["tx_id"],
+                            "reason": reason,
+                            "cancelled_outbox_count": cancelled,
+                        }
+                    )
+        return expired_list
 
     def get_impact_bundle(self, tx_id: str) -> dict[str, Any]:
         tx = self.get_transaction(tx_id)

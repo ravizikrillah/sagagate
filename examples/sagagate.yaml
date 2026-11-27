@@ -20,6 +20,17 @@ tools:
     inverse_args:
       id: "${result.id}"
 
+  db_update_record:
+    mode: compensatable
+    lock_key: "db:${args.id}"
+    before_image_tool: db_get_record
+    before_image_args:
+      id: "${args.id}"
+    compensate_tool: db_update_record
+    inverse_args:
+      id: "${args.id}"
+      name: "${before.name}"
+
   send_slack_alert:
     mode: irreversible
 
