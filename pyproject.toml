@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sagagate"
+version = "0.1.0"
+description = "Transactional Dry-Run, Shadow Ledger & Compensating Rollback Proxy for AI Agent MCP Tool Calls"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyyaml>=6.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+sagagate = "sagagate.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["sagagate*"]

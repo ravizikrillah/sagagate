@@ -1,0 +1,27 @@
+default_mode: passthrough
+auto_rollback_on_error: true
+
+tools:
+  read_status:
+    mode: passthrough
+
+  infra_apply:
+    mode: native_dry_run
+    dry_run_args:
+      dry_run: true
+
+  fs_write_file:
+    mode: compensatable
+    fs_path_arg: path
+
+  db_insert_record:
+    mode: compensatable
+    compensate_tool: db_delete_record
+    inverse_args:
+      id: "${result.id}"
+
+  send_slack_alert:
+    mode: irreversible
+
+  failing_step:
+    mode: compensatable

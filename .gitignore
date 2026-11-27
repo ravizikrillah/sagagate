@@ -1,0 +1,11 @@
+.venv/
+.pytest_cache/
+.sagagate/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.DS_Store
+
+~$*

@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "demo-enterprise-sagagate": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/path/to/sagagate",
+        "run",
+        "sagagate",
+        "proxy",
+        "--tx",
+        "tx-session-01",
+        "--contracts",
+        "examples/sagagate.yaml",
+        "--",
+        "python3",
+        "examples/demo_server.py",
+        "--state",
+        "/tmp/sagagate_demo_state.json"
+      ]
+    }
+  }
+}
